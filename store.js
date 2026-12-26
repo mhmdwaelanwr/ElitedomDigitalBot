@@ -1,3 +1,4 @@
+import { supplierShop } from './supplier-shop.js'
 import { DatabaseSync } from 'node:sqlite'
 
 const button = (text, callback_data) => ({text, callback_data})
@@ -6,7 +7,7 @@ const label = {pending:'قيد المراجعة', accepted:'قيد التجهي�
 const price = n => (n/100).toFixed(2)+' ج.م'
 const summary = o => '#'+o.id+' · '+o.name+' · '+price(o.total)+' · '+label[o.status]
 
-export function store(path, admin, live) {
+export function store(path, admin, live, supplier, clock) {
   const db = new DatabaseSync(path)
   db.exec(`
     PRAGMA journal_mode=WAL;
@@ -18,6 +19,7 @@ export function store(path, admin, live) {
     CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY, body TEXT, tries INTEGER DEFAULT 0, due INTEGER DEFAULT 0);
   `)
   const q = sql => db.prepare(sql)
+  const shop=supplier && supplierShop(db,supplier,admin,clock)
   function handle(update) {
     const cb = update.callback_query
     const m = cb?.message ?? update.message
@@ -34,9 +36,14 @@ export function store(path, admin, live) {
     const reply = (text,rows=[]) => send(uid,text,[...rows,home])
     const menu = [[button('🛍 المنتجات','shop:0'),button('🛒 السلة','cart')],
       [button('📦 طلباتي','orders'),button('🎧 الدعم','help')]]
+    if (shop) menu.unshift([button('🌐 منتجات StoreBat · USD','sb:shop:0')])
+    if (owner && shop) menu.push([button('إدارة المورد','sb:admin:0')])
     if (owner) menu.push([button('⚙️ الإدارة','admin')])
     if (action === '/id') return reply('Telegram ID: '+uid)
     if (admin === '0') return reply('المتجر تحت التجهيز. لمعرفة رقم حسابك ابعت /id')
+    if (shop && ((cb && action.startsWith('sb:')) || /^\/(buy|activate)\b/.test(action))) return shop.enqueue(uid,action)
+    if (shop && action==='orders') shop.enqueue(uid,'sb:history:0')
+    if (shop && owner && action==='/admin') shop.enqueue(uid,'sb:admin:0')
     if (action === 'help') return reply('اكتب /support وبعدها سؤالك. متبعتش كلمات سر أو بيانات دفع.')
     if (action.startsWith('/support ')) {
       if (action.length > 800) return reply('اختصر الرسالة لأقل من 790 حرف.')
@@ -69,6 +76,7 @@ export function store(path, admin, live) {
     if (op==='shop' && id>=0) {
       const list = q('SELECT * FROM products WHERE active=1 ORDER BY id LIMIT 9 OFFSET ?').all(id)
       const rows = list.slice(0,8).map(p=>[button('#'+p.id+' '+p.name+' · '+price(p.cost),'plus:'+p.id)])
+      if (shop) rows.unshift([button('🌐 منتجات StoreBat · USD','sb:shop:0')])
       if (list.length>8) rows.push([button('التالي','shop:'+(id+8))])
       return reply(list.length?'اضغط على المنتج لإضافته للسلة':'مفيش منتجات متاحة حاليًا.',rows)
     }
@@ -126,7 +134,7 @@ export function store(path, admin, live) {
   }
   db.exec('CREATE TABLE IF NOT EXISTS customers(uid INTEGER PRIMARY KEY)')
   return {
-    db,
+    db,shop,
     process(u) {
       db.exec('BEGIN IMMEDIATE')
       try {

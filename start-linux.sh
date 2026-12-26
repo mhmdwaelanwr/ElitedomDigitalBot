@@ -5,9 +5,9 @@ cd "$(dirname "$0")"
 src=$PWD
 state="$HOME/.local/share/elitedom-digital"
 mkdir -p "$state"
-unset BOT_TOKEN ADMIN_ID LIVE_CHANNEL
+unset BOT_TOKEN ADMIN_ID LIVE_CHANNEL STOREBAT_API_KEY
 node -e "require('node:sqlite')" || { echo 'Node.js 24 recommended. SQLite support required.'; exit 1; }
-node --test store.test.js
+node --test store.test.js supplier.test.js
 cd "$state"
 if [[ ! -f .env ]]; then
   read -rsp "BotFather token (hidden): " token

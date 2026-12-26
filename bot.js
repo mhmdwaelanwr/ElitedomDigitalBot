@@ -4,6 +4,7 @@ setDefaultResultOrder('ipv4first')
 setDefaultAutoSelectFamily(false)
 import { mkdirSync } from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
+import { reseller } from './reseller.js'
 import { store } from './store.js'
 
 const { BOT_TOKEN, ADMIN_ID='', LIVE_CHANNEL='' } = process.env
@@ -11,7 +12,7 @@ if (!BOT_TOKEN || !/^\d{1,16}$/.test(ADMIN_ID)) throw Error('Set BOT_TOKEN and n
 if (LIVE_CHANNEL && LIVE_CHANNEL !== '@ElitedomLive') throw Error('Unexpected LIVE_CHANNEL')
 process.umask(0o077)
 mkdirSync('data',{recursive:true})
-const app = store('data/shop.sqlite',ADMIN_ID,LIVE_CHANNEL)
+const app = store('data/shop.sqlite',ADMIN_ID,LIVE_CHANNEL,process.env.STOREBAT_API_KEY && ADMIN_ID!=='0' ? reseller(process.env.STOREBAT_API_KEY):null)
 const db = app.db
 async function api(method,body={}) {
   const response = await fetch('https://api.telegram.org/bot'+BOT_TOKEN+'/'+method,{
@@ -53,12 +54,22 @@ async function startup(method) {
     }
   }
 }
+async function work(task) {
+  for (;;) {
+    try { await wait(await task()?150:500) }
+    catch { console.warn('Supplier worker interrupted'); await wait(5000) }
+  }
+}
 async function run() {
   const me = await startup('getMe')
   if (me.username.toLowerCase()!=='elitedomdigitalbot') throw Error('Wrong bot')
   if ((await startup('getWebhookInfo')).url) throw Error('Webhook already configured')
   console.log('Polling @'+me.username)
   void deliver()
+  if (app.shop) {
+    void work(app.shop.tick)
+    void work(()=>app.shop.deliverPrivate(body=>api('sendMessage',body)))
+  }
   let offset
   for (;;) {
     try {
