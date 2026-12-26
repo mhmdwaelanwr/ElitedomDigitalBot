@@ -1,3 +1,7 @@
+import { setDefaultResultOrder } from 'node:dns'
+import { setDefaultAutoSelectFamily } from 'node:net'
+setDefaultResultOrder('ipv4first')
+setDefaultAutoSelectFamily(false)
 import { mkdirSync } from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
 import { store } from './store.js'
@@ -26,17 +30,33 @@ async function deliver() {
       await api('sendMessage',JSON.parse(row.body))
       db.prepare('DELETE FROM outbox WHERE id=?').run(row.id)
     } catch(e) {
-      console.warn('Delivery failed',row.id,e.status||'network')
+      console.warn('Delivery failed',row.id,reason(e))
       if ([400,403].includes(e.status) || row.tries>=5) db.prepare('DELETE FROM outbox WHERE id=?').run(row.id)
       else db.prepare('UPDATE outbox SET tries=tries+1,due=unixepoch()+? WHERE id=?').run(e.retry||2**(row.tries+1),row.id)
     }
     await wait(100)
   }
 }
+function reason(e) {
+  return e.status || e.cause?.code || e.code || 'network'
+}
+
+async function startup(method) {
+  for (let delay = 2; ; delay = Math.min(30, delay * 2)) {
+    try {
+      return await api(method)
+    } catch (e) {
+      if (e.status && e.status < 500 && ![408,429].includes(e.status)) throw e
+      const seconds = e.retry || delay
+      console.warn(method, reason(e), 'retry in', seconds, 'seconds')
+      await wait(seconds * 1000)
+    }
+  }
+}
 async function run() {
-  const me = await api('getMe')
+  const me = await startup('getMe')
   if (me.username.toLowerCase()!=='elitedomdigitalbot') throw Error('Wrong bot')
-  if ((await api('getWebhookInfo')).url) throw Error('Webhook already configured')
+  if ((await startup('getWebhookInfo')).url) throw Error('Webhook already configured')
   console.log('Polling @'+me.username)
   void deliver()
   let offset
@@ -50,7 +70,7 @@ async function run() {
       }
     } catch(e) {
       if ([401,409].includes(e.status)) throw e
-      console.warn('Polling interrupted',e.status||e.code||'network')
+      console.warn('Polling interrupted',reason(e))
       await wait((e.retry||5)*1000)
     }
   }
